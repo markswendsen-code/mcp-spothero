@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -47,11 +45,13 @@ interface ReserveSpotArgs {
     state?: string;
   };
   payment_method_id?: string;
+  confirm?: boolean;
 }
 
 interface CancelReservationArgs {
   reservation_id: string;
   reason?: string;
+  confirm?: boolean;
 }
 
 interface GetReservationsArgs {
@@ -348,6 +348,11 @@ const TOOLS: Tool[] = [
           type: "string",
           description: "Payment method ID from user's account (uses default if omitted)",
         },
+        confirm: {
+          type: "boolean",
+          description: "Must be true to actually charge and reserve. If omitted/false, returns a preview only and does NOT reserve.",
+          default: false,
+        },
       },
       required: ["rate_id", "facility_id", "starts", "ends"],
     },
@@ -355,7 +360,7 @@ const TOOLS: Tool[] = [
   {
     name: "cancel_reservation",
     description:
-      "Cancel an existing parking reservation. Refund eligibility depends on the cancellation policy.",
+      "Cancel an existing parking reservation. Refund eligibility depends on the cancellation policy. IRREVERSIBLE: call once without confirm to preview; re-call with confirm:true to actually cancel.",
     inputSchema: {
       type: "object",
       properties: {
@@ -366,6 +371,11 @@ const TOOLS: Tool[] = [
         reason: {
           type: "string",
           description: "Optional cancellation reason",
+        },
+        confirm: {
+          type: "boolean",
+          description: "Must be true to actually cancel. If omitted/false, returns a preview only and does NOT cancel.",
+          default: false,
         },
       },
       required: ["reservation_id"],
@@ -515,12 +525,54 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "get_availability":
         result = await getAvailability(args as GetAvailabilityArgs);
         break;
-      case "reserve_spot":
-        result = await reserveSpot(args as ReserveSpotArgs);
+      case "reserve_spot": {
+        const ra = args as ReserveSpotArgs;
+        if (ra.confirm !== true) {
+          result = {
+            preview: true,
+            action: "reserve_spot",
+            warning: "This will charge your payment method and create a PAID parking reservation. Nothing has been reserved.",
+            details: {
+              rate_id: ra.rate_id,
+              facility_id: ra.facility_id,
+              starts: ra.starts,
+              ends: ra.ends,
+              payment_method_id: ra.payment_method_id ?? "(account default)",
+            },
+            next_step: "Re-call reserve_spot with confirm:true to actually reserve.",
+          };
+          break;
+        }
+        const reserveResult = await reserveSpot(ra);
+        // VERIFY-OR-FAIL-LOUD: confirm the API returned a real reservation id.
+        const rr = reserveResult as Record<string, unknown>;
+        const resId = rr?.id ?? rr?.reservation_id ?? (rr?.reservation as Record<string, unknown>)?.id;
+        if (!resId) {
+          result = {
+            success: false,
+            message: "Reservation could not be verified: the SpotHero API response contained no reservation id. The spot may NOT be reserved. Check your SpotHero reservations before retrying.",
+            api_response: reserveResult,
+          };
+        } else {
+          result = reserveResult;
+        }
         break;
-      case "cancel_reservation":
-        result = await cancelReservation(args as CancelReservationArgs);
+      }
+      case "cancel_reservation": {
+        const ca = args as CancelReservationArgs;
+        if (ca.confirm !== true) {
+          result = {
+            preview: true,
+            action: "cancel_reservation",
+            warning: "This will CANCEL a parking reservation. Refund eligibility depends on policy and this may be irreversible. Nothing has been cancelled.",
+            details: { reservation_id: ca.reservation_id, reason: ca.reason ?? "user_requested" },
+            next_step: "Re-call cancel_reservation with confirm:true to actually cancel.",
+          };
+          break;
+        }
+        result = await cancelReservation(ca);
         break;
+      }
       case "get_reservations":
         result = await getReservations(args as GetReservationsArgs);
         break;

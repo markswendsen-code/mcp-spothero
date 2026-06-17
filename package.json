@@ -1,6 +1,6 @@
 {
   "name": "@striderlabs/mcp-spothero",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MCP server for SpotHero parking reservations",
   "author": "Strider Labs <hello@striderlabs.ai>",
   "license": "MIT",
